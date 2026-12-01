@@ -216,7 +216,6 @@ footer b{color:var(--muted);font-weight:500}
     <div class="status">
       <span class="pill"><span class="dot"></span>更新 <b id="snap-time">—</b></span>
       <span class="pill">覆盖 <b id="snap-count">—</b> 项</span>
-      <span class="pill">报价 <b id="quote-updated">快照</b></span>
       <span class="pill">A股口径 <b>涨红跌绿</b></span>
       <button class="theme-btn" id="themeBtn" title="切换浅色/深色">◐ 外观</button>
     </div>
@@ -13867,14 +13866,16 @@ footer b{color:var(--muted);font-weight:500}
   $("#snap-count").textContent = allItems.length;
   $("#f-source").textContent = D.source;
   const valid = allItems.filter((i) => i.pct != null);
-  $("#subtitle").textContent = `读取自 TradingView 账户的 ${D.boards.length} 个自选列表 · 快照 ${timeStr}（北京时间）· 有效报价 ${valid.length}/${allItems.length}`;
 
-  // ---------- 顶部跑马灯 ----------
-  const tapeItems = ["SP:SPX", "NASDAQ:NDX", "DJ:DJI", "CBOE:VIX", "SSE:000300", "SSE:000001", "SZSE:399006", "SSE:000688", "TVC:CN10Y", "TVC:US10Y", "FX_IDC:USDCNY", "TVC:DXY", "TVC:GOLD", "COINBASE:BTCUSD", "SSE:518880", "HKEX:700"]
-    .map((s) => findItem(s.split(":")[1], s.split(":")[0]))
-    .filter(Boolean);
-  const tapeHtml = tapeItems.map((i) => `<span class="tk"><span class="nm">${i.n || i.t}</span><span class="px">${fmt(i.last, 2)}</span><span class="${cls(i.pct)}">${pct(i.pct)}</span></span>`).join("");
-  $("#tape").innerHTML = tapeHtml + tapeHtml;
+  // ---------- 顶部跑马灯（随报价刷新） ----------
+    function renderTape() {
+    const tapeItems = ["SP:SPX", "NASDAQ:NDX", "DJ:DJI", "CBOE:VIX", "SSE:000300", "SSE:000001", "SZSE:399006", "SSE:000688", "TVC:CN10Y", "TVC:US10Y", "FX_IDC:USDCNY", "TVC:DXY", "TVC:GOLD", "COINBASE:BTCUSD", "SSE:518880", "HKEX:700"]
+      .map((s) => findItem(s.split(":")[1], s.split(":")[0]))
+      .filter(Boolean);
+    const tapeHtml = tapeItems.map((i) => `<span class="tk"><span class="nm">${i.n || i.t}</span><span class="px">${fmt(i.last, 2)}</span><span class="${cls(i.pct)}">${pct(i.pct)}</span></span>`).join("");
+    $("#tape").innerHTML = tapeHtml + tapeHtml;
+  }
+
 
   // ---------- KPI ----------
   const kpi = (label, it, note = "") => {
@@ -13891,6 +13892,7 @@ footer b{color:var(--muted);font-weight:500}
   };
 
   function renderAll() {
+    renderTape();
   $("#a-kpis").innerHTML = [
       ["中证全指", findItem("000985")], ["上证指数", findItem("000001")], ["沪深300", findItem("000300")],
       ["中证500", findItem("000905")], ["创业板指", findItem("399006")], ["科创50", findItem("000688")],
