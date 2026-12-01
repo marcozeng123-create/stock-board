@@ -14215,6 +14215,8 @@ footer b{color:var(--muted);font-weight:500}
           var bj = new Date(d.getTime() + 8 * 3600 * 1000);
           var pad = function (x) { return String(x).padStart(2, "0"); };
           el.textContent = pad(bj.getUTCHours()) + ":" + pad(bj.getUTCMinutes()) + "（" + n + "项）";
+          var st = document.getElementById("subtitle");
+          if (st) st.textContent = "读取自 TradingView 自选列表的 " + D.boards.length + " 个列表 · 云端报价更新 " + pad(bj.getUTCHours()) + ":" + pad(bj.getUTCMinutes()) + "（" + n + " 项）";
         }
       })
       .catch(function () {})
