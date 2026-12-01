@@ -211,10 +211,10 @@ footer b{color:var(--muted);font-weight:500}
   <header class="top">
     <div class="brand">
       <h1><span class="em">A股轮动 · 美股 · 行业轮动</span> 看板</h1>
-      <p id="subtitle">读取自 TradingView 自选列表的 12 个列表 · 数据快照</p>
+      <p id="subtitle">读取自 TradingView 自选列表的 12 个列表 · 正在加载最新报价…</p>
     </div>
     <div class="status">
-      <span class="pill"><span class="dot"></span>快照 <b id="snap-time">—</b></span>
+      <span class="pill"><span class="dot"></span>更新 <b id="snap-time">—</b></span>
       <span class="pill">覆盖 <b id="snap-count">—</b> 项</span>
       <span class="pill">报价 <b id="quote-updated">快照</b></span>
       <span class="pill">A股口径 <b>涨红跌绿</b></span>
@@ -354,7 +354,7 @@ footer b{color:var(--muted);font-weight:500}
   <footer>
     <div><b>数据来源</b>：TradingView 自选列表 <span id="f-source">—</span>；A股指数/ETF 为 15 分钟延时，美股为 10 分钟延时；宏观序列（ECONOMICS/FRED）为最近公布值，非实时。</div>
     <div><b>计算口径</b>：主题强度 = 成分当日涨跌幅算术平均；宽度 = 上涨成分数 / 有数据成分数；红涨绿跌为 A 股习惯。</div>
-    <div><b>刷新方式</b>：本页为静态快照，数据截至页首所示时间，不自动联网刷新。</div>
+    <div><b>刷新方式</b>：整页数据由 GitHub Actions 每 15 分钟自动更新；页面打开时加载 <code>quotes.json</code>，顶部 A股实时区约 3 秒、美股组件约 10 分钟延时。</div>
   </footer>
 </div>
 
@@ -13863,7 +13863,7 @@ footer b{color:var(--muted);font-weight:500}
   const bj = new Date(dt.getTime() + 8 * 3600 * 1000);
   const pad = (n) => String(n).padStart(2, "0");
   const timeStr = `${bj.getUTCFullYear()}-${pad(bj.getUTCMonth() + 1)}-${pad(bj.getUTCDate())} ${pad(bj.getUTCHours())}:${pad(bj.getUTCMinutes())}`;
-  $("#snap-time").textContent = timeStr + " 北京";
+  $("#snap-time").textContent = timeStr + " 北京（初始）";
   $("#snap-count").textContent = allItems.length;
   $("#f-source").textContent = D.source;
   const valid = allItems.filter((i) => i.pct != null);
@@ -14216,7 +14216,9 @@ footer b{color:var(--muted);font-weight:500}
           var pad = function (x) { return String(x).padStart(2, "0"); };
           el.textContent = pad(bj.getUTCHours()) + ":" + pad(bj.getUTCMinutes()) + "（" + n + "项）";
           var st = document.getElementById("subtitle");
-          if (st) st.textContent = "读取自 TradingView 自选列表的 " + D.boards.length + " 个列表 · 云端报价更新 " + pad(bj.getUTCHours()) + ":" + pad(bj.getUTCMinutes()) + "（" + n + " 项）";
+          if (st) st.textContent = "读取自 TradingView 自选列表的 " + D.boards.length + " 个列表 · 最新更新 " + bj.getUTCFullYear() + "-" + pad(bj.getUTCMonth() + 1) + "-" + pad(bj.getUTCDate()) + " " + pad(bj.getUTCHours()) + ":" + pad(bj.getUTCMinutes()) + "（" + n + " 项）";
+          var sn = document.getElementById("snap-time");
+          if (sn) sn.textContent = bj.getUTCFullYear() + "-" + pad(bj.getUTCMonth() + 1) + "-" + pad(bj.getUTCDate()) + " " + pad(bj.getUTCHours()) + ":" + pad(bj.getUTCMinutes()) + " 北京";
         }
       })
       .catch(function () {})
