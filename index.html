@@ -216,6 +216,7 @@ footer b{color:var(--muted);font-weight:500}
     <div class="status">
       <span class="pill"><span class="dot"></span>快照 <b id="snap-time">—</b></span>
       <span class="pill">覆盖 <b id="snap-count">—</b> 项</span>
+      <span class="pill">报价 <b id="quote-updated">快照</b></span>
       <span class="pill">A股口径 <b>涨红跌绿</b></span>
       <button class="theme-btn" id="themeBtn" title="切换浅色/深色">◐ 外观</button>
     </div>
@@ -14178,6 +14179,52 @@ footer b{color:var(--muted);font-weight:500}
     initTvWidgets();
   });
   window.addEventListener("beforeunload", function () { if (window.__aqTimer) clearTimeout(window.__aqTimer); });
+
+  // ---------- 云端报价（GitHub Actions 每15分钟刷新 quotes.json） ----------
+  var __quoteTimer = null;
+  function mergeQuotes(payload) {
+    if (!payload || !payload.data) return 0;
+    var n = 0;
+    var apply = function (it) {
+      var q = payload.data[it.s];
+      if (q && q.last != null) {
+        it.last = q.last;
+        if (q.pct != null) it.pct = q.pct;
+        if (q.chg != null) it.chg = q.chg;
+        n++;
+      }
+    };
+    D.boards.forEach(function (b) { b.groups.forEach(function (g) { g.items.forEach(apply); }); });
+    (D.extras || []).forEach(apply);
+    return n;
+  }
+  function loadQuotes() {
+    var url = "quotes.json?t=" + Date.now();
+    fetch(url, { cache: "no-store" })
+      .then(function (r) { return r.ok ? r.json() : null; })
+      .then(function (payload) {
+        if (!payload) return;
+        var n = mergeQuotes(payload);
+        if (!n) return;
+        try {
+          renderAll();
+        } catch (e) {}
+        var el = document.getElementById("quote-updated");
+        if (el && payload.updatedAt) {
+          var d = new Date(payload.updatedAt);
+          var bj = new Date(d.getTime() + 8 * 3600 * 1000);
+          var pad = function (x) { return String(x).padStart(2, "0"); };
+          el.textContent = pad(bj.getUTCHours()) + ":" + pad(bj.getUTCMinutes()) + "（" + n + "项）";
+        }
+      })
+      .catch(function () {})
+      .then(function () {
+        if (__quoteTimer) clearTimeout(__quoteTimer);
+        __quoteTimer = setTimeout(loadQuotes, 300000);
+      });
+  }
+  document.addEventListener("DOMContentLoaded", function () { setTimeout(loadQuotes, 800); });
+
   // 详情 tab 初始隐藏，进入详情后显示
   const detailTabBtn = document.querySelector('[data-tab="detail"]');
   detailTabBtn.style.display = "none";
