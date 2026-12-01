@@ -182,6 +182,28 @@ footer b{color:var(--muted);font-weight:500}
   .kpis{grid-template-columns:repeat(2,1fr)}
   .brand h1{font-size:21px}
 }
+
+.live-card{margin-bottom:18px}
+.live-head{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:10px}
+.live-head h3{margin:0}
+.live-badge{font-size:11px;color:var(--dim);display:inline-flex;align-items:center;gap:6px}
+.live-badge .dot{width:6px;height:6px;border-radius:50%;background:var(--dn);box-shadow:0 0 0 3px rgba(34,217,166,.15)}
+.live-grid{display:grid;grid-template-columns:1.3fr 1fr;gap:14px}
+.tv-slot{height:392px;border-radius:10px;overflow:hidden;background:var(--card-2);position:relative}
+.tv-slot iframe{width:100%!important;height:100%!important;border:0}
+.live-fallback{display:flex;align-items:center;justify-content:center;height:100%;color:var(--dim);font-size:12.5px;text-align:center;padding:20px;line-height:1.7}
+@media (max-width:1100px){.live-grid{grid-template-columns:1fr}.tv-slot{height:340px}}
+
+.live-sub{font-size:11.5px;color:var(--dim);margin-bottom:8px;display:flex;justify-content:space-between;gap:8px;align-items:center}
+.aq-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:8px}
+.aq-tile{background:var(--card-2);border:1px solid var(--line);border-radius:10px;padding:10px;min-height:74px;display:flex;flex-direction:column;justify-content:space-between;transition:.2s}
+.aq-name{font-size:11.5px;color:var(--muted)}
+.aq-px{font-family:var(--mono);font-size:16px;color:var(--txt);margin-top:4px;font-variant-numeric:tabular-nums}
+.aq-chg{font-family:var(--mono);font-size:11.5px;margin-top:2px}
+.tv-tape-wrap{margin-top:12px}
+.tv-tape-slot{height:64px;border-radius:10px;overflow:hidden;background:var(--card-2)}
+.live-grid .tv-slot{height:300px}
+@media (max-width:900px){.aq-grid{grid-template-columns:repeat(2,1fr)}}
 </style>
 </head>
 <body>
@@ -208,7 +230,26 @@ footer b{color:var(--muted);font-weight:500}
     <button data-tab="boards">全部自选列表</button>
     <button data-tab="detail" style="display:none" id="detailTab">列表详情</button>
   </nav>
-
+  <div class="card live-card" id="liveArea">
+    <div class="live-head">
+      <h3>实时行情</h3>
+      <span class="live-badge"><span class="dot"></span>A股约3秒 · 美股/全球 TradingView 组件 · 自动刷新</span>
+    </div>
+    <div class="live-grid">
+      <div>
+        <div class="live-sub">A股指数与ETF <span id="aq-updated">—</span></div>
+        <div class="aq-grid" id="aq-grid"></div>
+      </div>
+      <div>
+        <div class="live-sub">美股板块热力图</div>
+        <div id="tv-heatmap" class="tv-slot"></div>
+      </div>
+    </div>
+    <div class="tv-tape-wrap">
+      <div class="live-sub">美股与全球</div>
+      <div id="tv-tape" class="tv-tape-slot"></div>
+    </div>
+  </div>
   <!-- ================= A股 ================= -->
   <section class="panel on" id="panel-ashare">
     <div class="kpis" id="a-kpis"></div>
@@ -14034,6 +14075,7 @@ footer b{color:var(--muted);font-weight:500}
     try { localStorage.setItem("dsh-board-theme", next); } catch (e) {}
     $("#themeBtn").textContent = next === "dark" ? "◐ 外观" : "◑ 外观";
     renderAll();
+    initTvWidgets();
   });
 
   document.addEventListener("DOMContentLoaded", () => { if (__qp) { const t = __qp.get("tab"); if (t && document.getElementById("panel-" + t)) switchTab(t); if (__qp.get("board")) showDetail(__qp.get("board")); } });
@@ -14044,6 +14086,98 @@ footer b{color:var(--muted);font-weight:500}
     if (__qp.get("board")) showDetail(__qp.get("board"));
   }
 
+
+  // ---------- 实时行情：A股（腾讯行情脚本） + 美股（TradingView iframe） ----------
+  var AQ = [
+    { q: "sh000001", n: "上证指数" }, { q: "sh000300", n: "沪深300" },
+    { q: "sz399001", n: "深证成指" }, { q: "sz399006", n: "创业板指" },
+    { q: "sh000688", n: "科创50" }, { q: "sh000905", n: "中证500" },
+    { q: "sh510300", n: "沪深300ETF" }, { q: "sh000016", n: "上证50" }
+  ];
+  function aqTiles() {
+    var host = document.getElementById("aq-grid");
+    if (!host) return;
+    host.innerHTML = AQ.map(function (x) {
+      return '<div class="aq-tile" id="aq-' + x.q + '"><div class="aq-name">' + x.n + '</div>' +
+        '<div class="aq-px">—</div><div class="aq-chg flat">—</div></div>';
+    }).join("");
+  }
+  function parseTencent(raw) {
+    var parts = String(raw || "").split("~");
+    if (parts.length < 33) return null;
+    var last = parseFloat(parts[3]);
+    var chg = parseFloat(parts[31]);
+    var pct = parseFloat(parts[32]);
+    if (!isFinite(last)) return null;
+    return { last: last, chg: chg, pct: pct, time: parts[30] };
+  }
+  function refreshAq() {
+    var q = AQ.map(function (x) { return x.q; }).join(",");
+    var old = document.getElementById("aq-script");
+    if (old && old.parentNode) old.parentNode.removeChild(old);
+    var sc = document.createElement("script");
+    sc.id = "aq-script";
+    sc.charset = "gbk";
+    sc.src = "https://qt.gtimg.cn/q=" + q + "&_=" + Date.now();
+    sc.onload = function () {
+      var latest = "";
+      AQ.forEach(function (x) {
+        var raw = window["v_" + x.q];
+        var d = parseTencent(raw);
+        var el = document.getElementById("aq-" + x.q);
+        if (!el || !d) return;
+        var up = d.pct > 0.0001, dn = d.pct < -0.0001;
+        el.querySelector(".aq-px").textContent = d.last.toFixed(2);
+        var chgEl = el.querySelector(".aq-chg");
+        chgEl.textContent = (d.pct > 0 ? "+" : "") + d.pct.toFixed(2) + "%";
+        chgEl.className = "aq-chg " + (up ? "up" : dn ? "dn" : "flat");
+        el.style.borderColor = up ? "rgba(255,77,103,.45)" : dn ? "rgba(34,217,166,.4)" : "var(--line)";
+        el.style.background = up ? "rgba(255,77,103,.10)" : dn ? "rgba(34,217,166,.10)" : "var(--card-2)";
+        if (d.time && d.time.length >= 12) {
+          var t = d.time;
+          latest = t.slice(8, 10) + ":" + t.slice(10, 12) + ":" + t.slice(12, 14);
+        }
+      });
+      var up = document.getElementById("aq-updated");
+      if (up) up.textContent = latest ? "更新 " + latest + "（约3秒，交易日）" : "已刷新";
+      window.__aqTimer = setTimeout(refreshAq, 15000);
+    };
+    sc.onerror = function () {
+      var up = document.getElementById("aq-updated");
+      if (up) up.textContent = "A股实时源不可用（网络受限），以下为快照数据";
+      window.__aqTimer = setTimeout(refreshAq, 60000);
+    };
+    document.head.appendChild(sc);
+  }
+  function tvEmbed(type, cfg) {
+    return "https://s.tradingview.com/embed-widget/" + type + "/?locale=zh_CN#" + encodeURIComponent(JSON.stringify(cfg));
+  }
+  function initTvWidgets() {
+    var theme = document.documentElement.dataset.theme === "light" ? "light" : "dark";
+    var hm = document.getElementById("tv-heatmap");
+    var tp = document.getElementById("tv-tape");
+    if (!hm || !tp) return;
+    hm.innerHTML = '<iframe loading="lazy" src="' + tvEmbed("stock-heatmap", {
+      width: "100%", height: "100%", dataSource: "SPX500", blockSize: "market_cap_basic",
+      blockColor: "change", groupingMode: "sector", locale: "zh_CN", colorTheme: theme,
+      hasTopBar: false, isDataSetEnabled: false, isZoomEnabled: true, hasSymbolTooltip: true
+    }) + '" style="width:100%;height:100%;border:0"></iframe>';
+    tp.innerHTML = '<iframe loading="lazy" src="' + tvEmbed("ticker-tape", {
+      symbols: [
+        { proName: "SP:SPX", title: "标普500" }, { proName: "NASDAQ:NDX", title: "纳指100" },
+        { proName: "DJ:DJI", title: "道指" }, { proName: "TVC:RUT", title: "罗素2000" },
+        { proName: "CBOE:VIX", title: "VIX" }, { proName: "TVC:DXY", title: "美元指数" },
+        { proName: "TVC:US10Y", title: "美债10年" }, { proName: "TVC:GOLD", title: "黄金" },
+        { proName: "TVC:UKOIL", title: "布伦特原油" }, { proName: "TVC:HSI", title: "恒生指数" }
+      ],
+      showSymbolLogo: true, colorTheme: theme, isTransparent: true, displayMode: "compact"
+    }) + '" style="width:100%;height:100%;border:0"></iframe>';
+  }
+  document.addEventListener("DOMContentLoaded", function () {
+    if (document.getElementById("aq-grid")) { aqTiles(); refreshAq(); }
+    initTvWidgets();
+  });
+  window.addEventListener("beforeunload", function () { if (window.__aqTimer) clearTimeout(window.__aqTimer); });
   // 详情 tab 初始隐藏，进入详情后显示
   const detailTabBtn = document.querySelector('[data-tab="detail"]');
   detailTabBtn.style.display = "none";
