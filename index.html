@@ -218,6 +218,7 @@ footer b{color:var(--muted);font-weight:500}
       <span class="pill">覆盖 <b id="snap-count">—</b> 项</span>
       <span class="pill">A股口径 <b>涨红跌绿</b></span>
       <button class="theme-btn" id="themeBtn" title="切换浅色/深色">◐ 外观</button>
+      <button class="theme-btn" id="shareBtn" title="复制 GitHub 分享链接">🔗 复制链接</button>
     </div>
   </header>
 
@@ -233,7 +234,7 @@ footer b{color:var(--muted);font-weight:500}
   <div class="card live-card" id="liveArea">
     <div class="live-head">
       <h3>实时行情</h3>
-      <span class="live-badge"><span class="dot"></span>A股约3秒 · 美股/全球 TradingView 组件 · 自动刷新</span>
+      <span class="live-badge"><span class="dot"></span>A股/港股/美股 腾讯实时 · 其余市场 TradingView · 自动刷新</span>
     </div>
     <div class="live-grid">
       <div>
@@ -351,9 +352,10 @@ footer b{color:var(--muted);font-weight:500}
   </section>
 
   <footer>
-    <div><b>数据来源</b>：TradingView 自选列表 <span id="f-source">—</span>；A股指数/ETF 为 15 分钟延时，美股为 10 分钟延时；宏观序列（ECONOMICS/FRED）为最近公布值，非实时。</div>
+    <div><b>数据来源</b>：TradingView 自选列表 <span id="f-source">—</span>；行情由腾讯（A股/港股/美股，秒级）、东方财富（中证自编指数、恒生系列）与 TradingView 扫描（其余市场/宏观，约 10–15 分钟延时）补全；宏观序列为最近公布值。</div>
     <div><b>计算口径</b>：主题强度 = 成分当日涨跌幅算术平均；宽度 = 上涨成分数 / 有数据成分数；红涨绿跌为 A 股习惯。</div>
-    <div><b>刷新方式</b>：整页数据由 GitHub Actions 每 15 分钟自动更新；页面打开时加载 <code>quotes.json</code>，顶部 A股实时区约 3 秒、美股组件约 10 分钟延时。</div>
+    <div><b>数据源优先级</b>：线上实时优先（腾讯 A股/港股/美股 → 东方财富 → TradingView）；线上未覆盖的标的，读取同目录 <code>data/own-quotes.json</code> 的自有源导出兜底；最后才是内嵌快照。</div>
+    <div><b>刷新方式</b>：页面每 15 秒拉取腾讯实时报价，每 90 秒拉取 TradingView 补全，每 5 分钟读取一次自有源导出；顶部 A股实时区约 3 秒。离线或接口不可用时回退到内嵌快照，<code>quotes.json</code>（GitHub Actions 每 15 分钟）为最后备援。</div>
   </footer>
 </div>
 
@@ -14188,6 +14190,8 @@ footer b{color:var(--muted);font-weight:500}
     if (!payload || !payload.data) return 0;
     var n = 0;
     var apply = function (it) {
+      // 本地实时引擎已写入的标的，5 分钟内不让云端快照覆盖。
+      if (it.__live && Date.now() - it.__live < 600000) return;
       var q = payload.data[it.s];
       if (q && q.last != null) {
         it.last = q.last;
@@ -14231,6 +14235,296 @@ footer b{color:var(--muted);font-weight:500}
   }
   document.addEventListener("DOMContentLoaded", function () { setTimeout(loadQuotes, 800); });
 
+  // ================= 实时行情引擎 =================
+  // 标的与分组来自用户自己的 TradingView 自选列表（已内嵌在 D 中）；
+  // 行情按市场分流：腾讯（A股/港股/美股，秒级）→ 东方财富（中证自编指数、恒生系列）
+  // → TradingView 扫描（台/日/韩/欧及宏观，约 10–15 分钟延时）。
+  (function initLiveEngine() {
+    var TC = {}, TC_REV = {}, EM_ID = {}, EM_CODE = {}, V_LIST = [], T_LIST = [], E_LIST = [];
+    var LIVE = { data: {}, at: 0, count: 0, errors: [] };
+    var SRC = { tencent: 0, em: 0, tv: 0 };
+    var BUSY = { t: false, e: false, v: false };
+    var renderTimer = null;
+
+    function tcCode(s) {
+      var p = String(s).split(":"), ex = p[0], code = p[1] || "";
+      if (ex === "SSE") return /^[0-9]{6}$/.test(code) && !/^93[0-9]{4}$/.test(code) ? "sh" + code : null;
+      if (ex === "SZSE") return /^[0-9]{6}$/.test(code) ? "sz" + code : null;
+      if (ex === "HKEX") return "hk" + code.padStart(5, "0");
+      if (ex === "NASDAQ" || ex === "NYSE" || ex === "AMEX" || ex === "OTC") return /^[A-Za-z][A-Za-z0-9]*$/.test(code) ? "us" + code.toUpperCase() : null;
+      if (ex === "HSI" && (code === "HSI" || code === "HSCEI" || code === "HSTECH")) return "hk" + code;
+      if (ex === "CBOE" && code === "VIX") return "usVIX";
+      if (ex === "DJ" && code === "DJI") return "usDJI";
+      return null;
+    }
+    function emSecid(s) {
+      var p = String(s).split(":"), ex = p[0], code = p[1] || "";
+      if (ex === "SSE" && /^[0-9]{6}$/.test(code)) return "2." + code;
+      if (ex === "HSI") return "100." + code;
+      if (ex === "SP" && code === "SPX") return "100.SPX";
+      if (ex === "INDEX" && code === "TAIEX") return "100.TWII";
+      if (ex === "TVC" && code === "DXY") return "100.UDI";
+      return null;
+    }
+
+    var seen = {};
+    allItems.forEach(function (it) {
+      if (!it || !it.s || seen[it.s]) return;
+      seen[it.s] = true;
+      var c = tcCode(it.s);
+      if (c) { TC[it.s] = c; TC_REV[c] = it.s; T_LIST.push(c); return; }
+      var e = emSecid(it.s);
+      if (e) {
+        var code = it.s.slice(it.s.indexOf(":") + 1);
+        EM_CODE[code] = it.s;
+        if (it.s === "INDEX:TAIEX") EM_CODE["TWII"] = it.s;
+        if (it.s === "TVC:DXY") EM_CODE["UDI"] = it.s;
+        E_LIST.push(e);
+        return;
+      }
+      V_LIST.push(it.s);
+    });
+
+    function logErr(e) {
+      LIVE.errors.push(String((e && e.message) || e));
+      if (LIVE.errors.length > 20) LIVE.errors.shift();
+    }
+
+    async function pool(list, size, worker) {
+      var next = 0;
+      var runners = [];
+      for (var w = 0; w < size; w++) {
+        runners.push((async function () {
+          while (next < list.length) {
+            var idx = next++;
+            await worker(list[idx], idx);
+          }
+        })());
+      }
+      await Promise.all(runners);
+    }
+
+    async function pullTencent() {
+      var got = 0;
+      var chunks = [];
+      for (var i = 0; i < T_LIST.length; i += 60) chunks.push(T_LIST.slice(i, i + 60));
+      await pool(chunks, 4, async function (part) {
+        try {
+          var res = await fetch("https://qt.gtimg.cn/q=" + part.join(",") + "&_=" + Date.now(), { cache: "no-store", signal: AbortSignal.timeout(8000) });
+          if (!res.ok) throw new Error("腾讯 " + res.status);
+          var text = new TextDecoder("gbk").decode(await res.arrayBuffer());
+          var re = /v_([A-Za-z0-9_.]+)="([^"]*)"/g, m;
+          while ((m = re.exec(text))) {
+            var s = TC_REV[m[1]];
+            if (!s) continue;
+            var d = m[2].split("~");
+            var last = parseFloat(d[3]);
+            if (!isFinite(last)) continue;
+            LIVE.data[s] = {
+              last: last,
+              pct: isFinite(parseFloat(d[32])) ? parseFloat(d[32]) : null,
+              chg: isFinite(parseFloat(d[31])) ? parseFloat(d[31]) : null,
+              src: "腾讯", ts: Date.now(),
+            };
+            got++;
+          }
+        } catch (e) { logErr(e); }
+      });
+      SRC.tencent = got;
+      return got;
+    }
+
+    async function pullEm() {
+      if (!E_LIST.length) return 0;
+      var got = 0;
+      for (var i = 0; i < E_LIST.length; i += 50) {
+        var part = E_LIST.slice(i, i + 50);
+        var url = "https://push2.eastmoney.com/api/qt/ulist.np/get?fltt=2&secids=" + part.join(",") + "&fields=f2,f3,f4,f12,f14,f124";
+        var res = await fetch(url, { cache: "no-store", signal: AbortSignal.timeout(8000) });
+        if (!res.ok) throw new Error("东财 " + res.status);
+        var j = await res.json();
+        var diff = (j && j.data && j.data.diff) || [];
+        diff.forEach(function (x) {
+          var s = EM_CODE[x.f12];
+          if (!s) return;
+          var last = parseFloat(x.f2);
+          if (!isFinite(last)) return;
+          LIVE.data[s] = {
+            last: last,
+            pct: isFinite(parseFloat(x.f3)) ? parseFloat(x.f3) : null,
+            chg: isFinite(parseFloat(x.f4)) ? parseFloat(x.f4) : null,
+            src: "东财", ts: Date.now(),
+          };
+          got++;
+        });
+      }
+      SRC.em = got;
+      return got;
+    }
+
+    async function pullTv() {
+      var got = 0;
+      var chunks = [];
+      for (var i = 0; i < V_LIST.length; i += 100) chunks.push(V_LIST.slice(i, i + 100));
+      await pool(chunks, 2, async function (part) {
+        try {
+          var res = await fetch("https://scanner.tradingview.com/global/scan", {
+            method: "POST",
+            headers: { "content-type": "text/plain" },
+            body: JSON.stringify({ symbols: { tickers: part, query: { types: [] } }, columns: ["name", "close", "change", "change_abs"] }),
+            signal: AbortSignal.timeout(10000),
+          });
+          if (!res.ok) throw new Error("TradingView " + res.status);
+          var j = await res.json();
+          ((j && j.data) || []).forEach(function (row) {
+            var d = row.d;
+            if (!d || d[1] == null) return;
+            LIVE.data[row.s] = { last: d[1], pct: d[2], chg: d[3], src: "TradingView", ts: Date.now() };
+            got++;
+          });
+        } catch (e) { logErr(e); }
+      });
+      SRC.tv = got;
+      return got;
+    }
+
+    // 自有数据库兜底：读取同目录 data/own-quotes.json（由 Tushare/Wind 等导出），
+    // 只补线上实时源没有覆盖的标的，不覆盖线上报价。
+    var OWN = { count: 0, state: "idle", at: 0, source: "" };
+    async function pullOwn() {
+      try {
+        var res = await fetch("data/own-quotes.json?t=" + Date.now(), { cache: "no-store", signal: AbortSignal.timeout(8000) });
+        if (!res.ok) { OWN.state = "missing"; OWN.count = 0; return 0; }
+        var j = await res.json();
+        var ts = j.updatedAt ? Date.parse(j.updatedAt) : 0;
+        if (!ts || Date.now() - ts > 7 * 86400000) { OWN.state = "stale"; OWN.count = 0; return 0; }
+        var n = 0;
+        Object.keys(j.data || {}).forEach(function (s) {
+          var q = j.data[s];
+          if (!q || q.last == null) return;
+          var prev = LIVE.data[s];
+          if (prev && prev.src !== "自有源") return; // 线上优先
+          LIVE.data[s] = {
+            last: q.last,
+            pct: q.pct != null ? q.pct : null,
+            chg: q.chg != null ? q.chg : null,
+            src: "自有源", ts: Date.now(), own: true,
+          };
+          n++;
+        });
+        OWN.state = "ok";
+        OWN.count = n;
+        OWN.at = ts;
+        OWN.source = j.source || "";
+        return n;
+      } catch (e) {
+        OWN.state = "error";
+        logErr(e);
+        return 0;
+      }
+    }
+
+    function applyLive() {
+      var n = 0;
+      allItems.forEach(function (it) {
+        var q = LIVE.data[it.s];
+        if (!q || q.last == null) return;
+        it.last = q.last;
+        if (q.pct != null) it.pct = q.pct;
+        if (q.chg != null) it.chg = q.chg;
+        it.__live = q.ts;
+        n++;
+      });
+      LIVE.count = n;
+      LIVE.at = Date.now();
+    }
+
+    function bjClock() {
+      try {
+        return new Intl.DateTimeFormat("zh-CN", { timeZone: "Asia/Shanghai", hour12: false, hour: "2-digit", minute: "2-digit", second: "2-digit" }).format(new Date());
+      } catch (e) {
+        return new Date().toLocaleTimeString("zh-CN", { hour12: false });
+      }
+    }
+
+    function paintStatus() {
+      var t = bjClock();
+      var st = document.getElementById("snap-time");
+      if (st) st.textContent = t + " 北京（实时）";
+      var sc = document.getElementById("snap-count");
+      if (sc) sc.textContent = LIVE.count + " / " + allItems.length;
+      var sub = document.getElementById("subtitle");
+      if (sub) {
+        sub.textContent = (LIVE.count
+          ? "读取自 TradingView 自选列表的 " + D.boards.length + " 个列表 · 腾讯 " + SRC.tencent + " + 东财 " + SRC.em + " + TradingView " + SRC.tv + (OWN.count ? " + 自有源 " + OWN.count : "") + " 项 · 更新 " + t
+          : "读取自 TradingView 自选列表的 " + D.boards.length + " 个列表 · 实时源暂不可用，显示内嵌快照");
+      }
+      var badge = document.querySelector(".live-badge");
+      if (badge) badge.innerHTML = '<span class="dot"></span>A股/港股/美股 腾讯实时 · 其余市场 TradingView · 自动刷新';
+    }
+
+    function paint() {
+      var y = window.scrollY;
+      try { renderAll(); } catch (e) { logErr(e); }
+      if (Math.abs(window.scrollY - y) > 4) window.scrollTo(0, y);
+      paintStatus();
+    }
+
+    function scheduleRender() {
+      if (renderTimer) return;
+      renderTimer = setTimeout(function () {
+        renderTimer = null;
+        applyLive();
+        paint();
+      }, 600);
+    }
+
+    async function fast() {
+      if (document.visibilityState === "hidden") return;
+      if (!BUSY.t) {
+        BUSY.t = true;
+        try { await pullTencent(); } catch (e) { logErr(e); } finally { BUSY.t = false; }
+      }
+      if (!BUSY.e) {
+        BUSY.e = true;
+        try { await pullEm(); } catch (e) { logErr(e); } finally { BUSY.e = false; }
+      }
+      scheduleRender();
+    }
+    async function slow() {
+      if (document.visibilityState === "hidden" || BUSY.v) return;
+      BUSY.v = true;
+      try { await pullTv(); } catch (e) { logErr(e); } finally { BUSY.v = false; }
+      scheduleRender();
+    }
+
+    async function own() {
+      if (document.visibilityState === "hidden") return;
+      try { await pullOwn(); } catch (e) { logErr(e); }
+      scheduleRender();
+    }
+
+    function start() {
+      fast();
+      slow();
+      setTimeout(own, 3000);
+      var fastTimer = setInterval(fast, 15000);
+      var slowTimer = setInterval(slow, 90000);
+      var ownTimer = setInterval(own, 300000);
+      document.addEventListener("visibilitychange", function () {
+        if (document.visibilityState === "visible") { fast(); slow(); own(); }
+      });
+      window.addEventListener("beforeunload", function () {
+        clearInterval(fastTimer);
+        clearInterval(slowTimer);
+        clearInterval(ownTimer);
+      });
+    }
+
+    if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", function () { setTimeout(start, 1200); });
+    else setTimeout(start, 1200);
+  })();
+
   // 详情 tab 初始隐藏，进入详情后显示
   const detailTabBtn = document.querySelector('[data-tab="detail"]');
   detailTabBtn.style.display = "none";
@@ -14238,6 +14532,25 @@ footer b{color:var(--muted);font-weight:500}
     detailTabBtn.style.display = document.querySelector("#panel-detail.on") ? "" : "none";
   });
   mo.observe(document.querySelector("#panel-detail"), { attributes: true, attributeFilter: ["class"] });
+})();
+</script>
+<script>
+(function () {
+  var SHARE_URL = "https://marcozeng123-create.github.io/stock-board/";
+  var btn = document.getElementById("shareBtn");
+  if (!btn) return;
+  btn.addEventListener("click", function () {
+    var reset = function () {
+      var old = btn.textContent;
+      btn.textContent = "✓ 已复制";
+      setTimeout(function () { btn.textContent = old; }, 1600);
+    };
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(SHARE_URL).then(reset).catch(function () { window.prompt("复制看板链接", SHARE_URL); });
+    } else {
+      window.prompt("复制看板链接", SHARE_URL);
+    }
+  });
 })();
 </script>
 </body>
